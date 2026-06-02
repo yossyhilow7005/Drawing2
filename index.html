@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Generative Tap Drawing (Crayon Texture)</title>
+<title>Generative Tap Drawing (Realistic Watercolor)</title>
 
 <style>
 body {
@@ -39,6 +39,7 @@ canvas {
   height:100%;
   touch-action: none;
 }
+/* 表示用のプレビューキャンバス(最前面) */
 #canvas-preview {
   pointer-events: none;
   z-index: 5;
@@ -54,7 +55,7 @@ legend { padding: 0 4px; }
 
 <div id="ui">
   <label>色 <input type="color" id="color" value="#ffffff"></label>
-  <label>太さ <input type="range" id="size" min="5" max="40" value="15"></label> <label>透明度 <input type="range" id="alpha" min="0.05" max="1" step="0.05" value="0.8"></label>
+  <label>太さ <input type="range" id="size" min="5" max="40" value="15"></label> <label>透明度 <input type="range" id="alpha" min="0.05" max="1" step="0.05" value="0.7"></label>
 
   <label>背景色 <input type="color" id="bgColor" value="#000000"></label>
 
@@ -75,7 +76,7 @@ legend { padding: 0 4px; }
 
   <label>線表現
     <select id="style">
-      <option value="crayon">クレヨン</option> <option value="water">水彩</option>
+      <option value="watercolor">水彩</option> <option value="crayon">クレヨン</option>
       <option value="marker">蛍光ペン</option>
     </select>
   </label>
@@ -107,6 +108,8 @@ const canvases = [
   document.getElementById("canvas1")
 ];
 const ctxs = canvases.map(c => c.getContext("2d"));
+
+// 画面表示用のアニメーションプレビュー層
 const previewCanvas = document.getElementById("canvas-preview");
 const pctx = previewCanvas.getContext("2d");
 
@@ -164,47 +167,70 @@ function resize(){
 resize();
 addEventListener("resize", resize);
 
-// --- 【新機能】メモリ上でクレヨンブラシ用のざらざらテクスチャ画像を作る関数 ---
-let cachedColor = "";
-let cachedSize = 0;
-const brushCanvas = document.createElement("canvas");
-const bctx = brushCanvas.getContext("2d");
+// --- 【新機能】メモリ上で水彩ブラシ用のテクスチャ画像を作る関数 ---
+let cachedWaterColor = "";
+let cachedWaterSize = 0;
+const waterBrushCanvas = document.createElement("canvas");
+const wbctx = waterBrushCanvas.getContext("2d");
 
-function generateCrayonBrush(col, sz) {
+function generateWatercolorBrush(col, sz) {
   // すでに同じ色・太さで作成済みなら再利用して高速化
-  if (cachedColor === col && cachedSize === sz) return brushCanvas;
+  if (cachedWaterColor === col && cachedWaterSize === sz) return waterBrushCanvas;
   
-  cachedColor = col;
-  cachedSize = sz;
+  cachedWaterColor = col;
+  cachedWaterSize = sz;
   
   // ブラシの直径（少し余裕を持たせる）
   const radius = sz / 2;
-  brushCanvas.width = sz;
-  brushCanvas.height = sz;
-  bctx.clearRect(0, 0, sz, sz);
+  waterBrushCanvas.width = sz;
+  waterBrushCanvas.height = sz;
+  wbctx.clearRect(0, 0, sz, sz);
   
-  // ランダムな点をたくさん打って、円形のざらざらスプレーを作る
-  bctx.fillStyle = col;
-  const density = sz * sz * 0.4; // 粒子の密度（調整可）
+  // 1. 基本の透明なグラデーション円
+  const gradient = wbctx.createRadialGradient(radius, radius, 0, radius, radius, radius);
+  gradient.addColorStop(0, col); // 中心は選択色
+  gradient.addColorStop(0.5, col); // 中心付近
+  gradient.addColorStop(0.8, col + "00"); // 縁に近づくにつれて透明に
+  gradient.addColorStop(1, col + "00"); // 完全透明
   
-  for (let i = 0; i < density; i++) {
-    // 円形の中に収まるランダムな座標を計算（極座標を使用）
+  wbctx.fillStyle = gradient;
+  wbctx.beginPath();
+  wbctx.arc(radius, radius, radius, 0, Math.PI * 2);
+  wbctx.fill();
+  
+  // 2. ムラ（Granulation/Bloom）を表現するノイズを重ねる
+  wbctx.fillStyle = col;
+  const bloomDensity = sz * sz * 0.1; // 密度を低くして、ランダムなムラを作る
+  
+  for (let i = 0; i < bloomDensity; i++) {
     const angle = Math.random() * Math.PI * 2;
-    // 中心に近いほど密度を高くする（ガウス分布的な表現）
-    const r = Math.pow(Math.random(), 1.5) * radius; 
+    // 中心に近いほど密度を高くする（自然なBloom）
+    const r = radius * Math.pow(Math.random(), 1.5); 
     
     const x = radius + Math.cos(angle) * r;
     const y = radius + Math.sin(angle) * r;
     
-    // 粒子一個一個のサイズと不透明度もランダムにして質感を出す
-    const pSize = 1 + Math.random() * 1.5;
-    bctx.globalAlpha = 0.2 + Math.random() * 0.5;
-    bctx.fillRect(x, y, pSize, pSize);
+    // 粒子一個一個のサイズと不透明度を大きくランダムにして質感を出す
+    const pSize = 1.5 + Math.random() * sz * 0.2; 
+    wbctx.globalAlpha = 0.05 + Math.random() * 0.2; // 非常に透明
+    wbctx.fillRect(x, y, pSize, pSize);
   }
-  return brushCanvas;
+  
+  // 3. 紙のテクスチャ効果をブラシに埋め込む
+  // (簡易的に、生成したBloomノイズを柔らかくぼかす)
+  wbctx.globalAlpha = 0.5;
+  wbctx.filter = "blur(2px)"; // Bloomノイズを少しぼかして、にじみのムラにする
+  wbctx.drawImage(waterBrushCanvas, 0, 0);
+  wbctx.filter = "none";
+  wbctx.globalAlpha = 1;
+
+  return waterBrushCanvas;
 }
 
+// --- (既存のCrayon用テクスチャ生成、CrayonPathは省略) ---
+
 function applyStyle(ctx){
+  // 状態のクリーンアップ
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.setLineDash([]);
@@ -212,10 +238,12 @@ function applyStyle(ctx){
   ctx.shadowColor = "transparent";
   ctx.globalCompositeOperation = "source-over";
 
+  // 共通値の適用
   ctx.strokeStyle = color.value;
   ctx.lineWidth = size.value;
   ctx.globalAlpha = alpha.value;
 
+  // 線表現ごとの分岐
   if(style.value==="water"){
     ctx.shadowBlur = 20;
     ctx.shadowColor = color.value;
@@ -223,21 +251,27 @@ function applyStyle(ctx){
   if(style.value==="marker"){
     ctx.globalCompositeOperation = "screen"; 
   }
+  // クレヨン風の点線（テクスチャ生成を行わない旧方式）
+  if(style.value==="crayon"){
+    ctx.lineWidth = size.value * 1.4;
+    ctx.setLineDash([1, 5]);
+  }
 }
 
-// クレヨン風に「ブラシ画像を細かく連続スタンプ」して線を描く特製関数
-function drawCrayonPath(ctx, points) {
+// 水彩風に「柔らかいムラのあるブラシ画像を細かく連続スタンプ」して線を描く特製関数
+function drawWatercolorPath(ctx, points) {
   if (points.length < 2) return;
   
-  const brush = generateCrayonBrush(color.value, parseInt(size.value));
-  const r = size.value / 2;
+  // 選択色と太さからブラシテクスチャを生成（キャッシュ利用）
+  const brush = generateWatercolorBrush(color.value, parseInt(size.value));
+  const radius = size.value / 2;
   
   ctx.save();
-  ctx.globalAlpha = alpha.value;
+  // 水彩は透明なので、色が重なることで透明感が生まれる
   ctx.globalCompositeOperation = "source-over";
 
-  // ドット間の隙間を埋めるステップ数（細かく打つほど密になる）
-  const step = Math.max(1, size.value * 0.05); 
+  // スタンプ間隔。水彩は柔らかく、ムラが見えるように、旧方式より少し広めに。
+  const step = Math.max(1, size.value * 0.15); 
 
   for (let i = 1; i < points.length; i++) {
     const p1 = points[i - 1];
@@ -249,8 +283,9 @@ function drawCrayonPath(ctx, points) {
     const angle = Math.atan2(dy, dx);
     
     for (let d = 0; d <= dist; d += step) {
-      const x = p1.x + Math.cos(angle) * d - r;
-      const y = p1.y + Math.sin(angle) * d - r;
+      const x = p1.x + Math.cos(angle) * d - radius;
+      const y = p1.y + Math.sin(angle) * d - radius;
+      // プレビュー層には非常に透明にスタンプ、本番層には通常透明
       ctx.drawImage(brush, x, y);
     }
   }
@@ -259,27 +294,29 @@ function drawCrayonPath(ctx, points) {
 
 let isDrawing = false;
 
+// 残像を残さず滑らかに動くアニメーションマネージャー
 function drawAnimated(ctx, shapeType, getPointsFn){
   let t = 0.0;
-  const speed = 0.04;
+  const speed = 0.04; // アニメーションの進む速さ
   
   function step(){
+    // プレビューキャンバスを毎フレームクリア
     pctx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
-    t += speed;
     
+    t += speed;
     if(t >= 1) {
-      // 本番描画
-      if (style.value === "crayon") {
+      // 完了：本番レイヤーに書き込み
+      if (style.value === "watercolor") {
         const pts = getPointsFn(1.0);
-        drawCrayonPath(ctx, pts);
+        drawWatercolorPath(ctx, pts);
       } else {
+        // 水彩以外は従来通り applyStyle -> beginPath -> lineTo の流れ
         ctx.save();
         applyStyle(ctx);
         ctx.beginPath();
         const pts = getPointsFn(1.0);
         if(pts.length > 0) ctx.moveTo(pts[0].x, pts[0].y);
         for(let i=1; i<pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-        // 四角や円のベタ塗りパスを閉じる処理
         if(["rect","circle"].includes(shapeType) && pts.length > 0) ctx.closePath();
         ctx.stroke();
         ctx.restore();
@@ -289,8 +326,8 @@ function drawAnimated(ctx, shapeType, getPointsFn){
     } else {
       // プレビュー描画
       const pts = getPointsFn(t);
-      if (style.value === "crayon") {
-        drawCrayonPath(pctx, pts);
+      if (style.value === "watercolor") {
+        drawWatercolorPath(pctx, pts);
       } else {
         pctx.save();
         applyStyle(pctx);
@@ -324,6 +361,7 @@ function handleTap(clientX, clientY) {
 
   const type = shapes[Math.floor(Math.random()*shapes.length)];
   
+  // 始点・終点ともに画面上の完全ランダム
   const x1 = Math.random() * w;
   const y1 = Math.random() * h;
   const x2 = Math.random() * w;
