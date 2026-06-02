@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Generative Tap Drawing (Bug Fixed)</title>
+
+<style>
+body {
+  margin:0;
+  font-family: system-ui, sans-serif;
+  background:#222;
+  color:#fff;
+  user-select:none;
+  overflow: hidden;
+}
+#ui {
+  padding:8px;
+  background:#333;
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  font-size:14px;
+  position: relative;
+  z-index: 10;
+}
+#canvas-container {
+  position:absolute;
+  top:0;
+  left:0;
+  width:100vw;
+  height:100vh;
+}
+canvas {
+  position:absolute;
+  top:0;
+  left:0;
+  width:100%;
+  height:100%;
+  touch-action: none;
+}
+/* 表示用のプレビューキャンバス(最前面) */
+#canvas-preview {
+  pointer-events: none;
+  z-index: 5;
+}
+label { display: flex; align-items: center; gap: 4px; }
+button { font-size:14px; cursor: pointer; }
+fieldset { display: flex; gap: 8px; border: 1px solid #555; padding: 4px 8px; border-radius: 4px; }
+legend { padding: 0 4px; }
+</style>
+</head>
+
+<body>
+
+<div id="ui">
+  <label>色 <input type="color" id="color" value="#ffffff"></label>
+  <label>太さ <input type="range" id="size" min="1" max="20" value="4"></label>
+  <label>透明度 <input type="range" id="alpha" min="0.05" max="1" step="0.05" value="0.8"></label>
+
+  <label>背景色 <input type="color" id="bgColor" value="#000000"></label>
+
+  <label>レイヤー
+    <select id="layer">
+      <option value="0">Layer 1</option>
+      <option value="1">Layer 2</option>
+    </select>
+  </label>
+
+  <fieldset>
+    <legend>描画種類</legend>
+    <label><input type="checkbox" class="shape" value="line" checked>直線</label>
+    <label><input type="checkbox" class="shape" value="curve" checked>曲線（波線）</label>
+    <label><input type="checkbox" class="shape" value="rect">四角</label>
+    <label><input type="checkbox" class="shape" value="circle">円</label>
+  </fieldset>
+
+  <label>線表現
+    <select id="style">
+      <option value="water">水彩</option>
+      <option value="marker">蛍光ペン</option>
+      <option value="crayon">クレヨン</option>
+    </select>
+  </label>
+
+  <button id="btnExport">PNG保存</button>
+  <button id="btnClear" style="background:#522; color:#fff; border:none; border-radius:4px;">全消去</button>
+</div>
+
+<div id="canvas-container" style="background:#000000;">
+  <canvas id="canvas0" style="z-index: 1;"></canvas>
+  <canvas id="canvas1" style="z-index: 2;"></canvas>
+  <canvas id="canvas-preview"></canvas>
+</div>
+
+<script>
+const ui = document.getElementById("ui");
+const color = document.getElementById("color");
+const size = document.getElementById("size");
+const alpha = document.getElementById("alpha");
+const bgColor = document.getElementById("bgColor");
+const layer = document.getElementById("layer");
+const style = document.getElementById("style");
+const btnExport = document.getElementById("btnExport");
+const btnClear = document.getElementById("btnClear");
+const canvasContainer = document.getElementById("canvas-container");
+
+const canvases = [
+  document.getElementById("canvas0"),
+  document.getElementById("canvas1")
+];
+const ctxs = canvases.map(c => c.getContext("2d"));
+
+// 画面表示用のアニメーションプレビュー層
+const previewCanvas = document.getElementById("canvas-preview");
+const pctx = previewCanvas.getContext("2d");
+
+let audioCtx = null;
+function initAudio() {
+  if (!audioCtx) {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  }
+}
+
+function playSound(type) {
+  initAudio();
+  if (!audioCtx) return;
+
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+
+  const now = audioCtx.currentTime;
+
+  if (type === "line" || type === "curve") {
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(320, now);
+    osc.frequency.exponentialRampToValueAtTime(640, now + 0.3);
+    gain.gain.setValueAtTime(0.2, now);
+    gain.gain.linearRampToValueAtTime(0, now + 0.3);
+    osc.start(now);
+    osc.stop(now + 0.3);
+  } else if (type === "rect" || type === "circle") {
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(180, now);
+    osc.frequency.exponentialRampToValueAtTime(360, now + 0.25);
+    gain.gain.setValueAtTime(0.25, now);
+    gain.gain.linearRampToValueAtTime(0, now + 0.25);
+    osc.start(now);
+    osc.stop(now + 0.25);
+  }
+}
+
+function resize(){
+  const h = innerHeight - ui.offsetHeight;
+  canvasContainer.style.top = ui.offsetHeight + "px";
+  canvasContainer.style.height = h + "px";
+
+  [...canvases, previewCanvas].forEach(c=>{
+    if (c.width !== innerWidth || c.height !== h) {
+      const tmp = document.createElement("canvas");
+      tmp.width = c.width; tmp.height = c.height;
+      const tctx = tmp.getContext("2d");
+      tctx.drawImage(c, 0, 0);
+
+      c.width = innerWidth;
+      c.height = h;
+      
+      c.getContext("2d").drawImage(tmp, 0, 0);
+    }
+  });
+}
+resize();
+addEventListener("resize", resize);
+
+// 【修正】コンテキストの状態を完全に初期化した上で各スタイルを確実に上書きする設計に変更
+function applyStyle(ctx){
+  // 状態のクリーンアップ
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.setLineDash([]);
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = "transparent";
+  ctx.globalCompositeOperation = "source-over";
+
+  // 共通値の適用
+  ctx.strokeStyle = color.value;
+  ctx.lineWidth = size.value;
+  ctx.globalAlpha = alpha.value;
+
+  // 線表現ごとの分岐
+  if(style.value==="water"){
+    ctx.shadowBlur = 20;
+    ctx.shadowColor = color.value;
+  }
+  if(style.value==="marker"){
+    ctx.globalCompositeOperation = "screen"; 
+  }
+  if(style.value==="crayon"){
+    ctx.lineWidth = size.value * 1.4;
+    ctx.setLineDash([1, 5]); // クレヨン風の点線
+  }
+}
+
+let isDrawing = false;
+
+// 残像を残さず滑らかに動くアニメーションマネージャー
+function drawAnimated(ctx, drawFn){
+  let t = 0.0;
+  const speed = 0.04; // アニメーションの進む速さ
+  
+  function step(){
+    // プレビューキャンバスを毎フレームクリア
+    pctx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+    
+    t += speed;
+    if(t >= 1) {
+      // 【修正】本番レイヤーへ書き込む直前にスタイルを再適用し、確実にパスを描画
+      ctx.save();
+      applyStyle(ctx);
+      ctx.beginPath();
+      drawFn(ctx, 1.0);
+      ctx.stroke();
+      ctx.restore();
+      
+      pctx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+      isDrawing = false;
+    } else {
+      // 【修正】プレビュー層への描画もフレームごとに毎回スタイルを適用
+      pctx.save();
+      applyStyle(pctx);
+      pctx.beginPath();
+      drawFn(pctx, t);
+      pctx.stroke();
+      pctx.restore();
+      
+      requestAnimationFrame(step);
+    }
+  }
+  requestAnimationFrame(step);
+}
+
+function handleTap(clientX, clientY) {
+  if (isDrawing) return;
+
+  // UI領域でのタップなら無視
+  if (clientY < ui.offsetHeight) return;
+
+  isDrawing = true;
+  const ctx = ctxs[layer.value];
+  const w = ctx.canvas.width;
+  const h = ctx.canvas.height;
+  const shapes = [...document.querySelectorAll(".shape:checked")].map(s=>s.value);
+  
+  if(!shapes.length) {
+    isDrawing = false;
+    return;
+  }
+
+  const type = shapes[Math.floor(Math.random()*shapes.length)];
+  
+  // 始点・終点ともに画面上の完全ランダム
+  const x1 = Math.random() * w;
+  const y1 = Math.random() * h;
+  const x2 = Math.random() * w;
+  const y2 = Math.random() * h;
+
+  playSound(type);
+
+  drawAnimated(ctx, (currentCtx, p) => {
+    if(type==="line"){
+      currentCtx.moveTo(x1, y1);
+      currentCtx.lineTo(x1 + (x2 - x1) * p, y1 + (y2 - y1) * p);
+    }
+    
+    if(type==="curve"){
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const totalLen = Math.sqrt(dx * dx + dy * dy);
+      const angle = Math.atan2(dy, dx);
+      
+      const waveLength = 30;
+      const amplitude = 20;
+
+      currentCtx.save();
+      currentCtx.translate(x1, y1);
+      currentCtx.rotate(angle);
+      
+      currentCtx.moveTo(0, 0);
+      const currentLen = totalLen * p;
+      for (let i = 0; i <= currentLen; i++) {
+        const y = Math.sin((i / waveLength) * Math.PI * 2) * amplitude;
+        currentCtx.lineTo(i, y);
+      }
+      currentCtx.restore();
+    }
+    
+    if(type==="rect"){
+      const targetW = (x2 - x1) * p;
+      const targetH = (y2 - y1) * p;
+      currentCtx.rect(x1, y1, targetW, targetH);
+    }
+    
+    if(type==="circle"){
+      const maxRadius = Math.abs(x2 - x1) * 0.6;
+      currentCtx.arc(x1, y1, maxRadius * p, 0, Math.PI * 2);
+    }
+  });
+}
+
+/* ポインターイベント */
+document.addEventListener("pointerdown", e => {
+  if(e.target.closest("#ui")) return;
+  if(e.pointerType === "mouse" && e.button !== 0) return;
+  handleTap(e.clientX, e.clientY);
+});
+
+bgColor.oninput=()=>{
+  canvasContainer.style.background = bgColor.value;
+};
+
+/* 全消去機能 */
+btnClear.onclick=()=>{
+  if(confirm("キャンバスをすべて消去しますか？")){
+    ctxs.forEach(ctx => ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height));
+    pctx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+  }
+};
+
+/* PNG書き出し */
+btnExport.onclick=()=>{
+  const out=document.createElement("canvas");
+  const w = canvases[0].width;
+  const h = canvases[0].height;
+  out.width = w;
+  out.height = h;
+  const octx=out.getContext("2d");
+  
+  octx.fillStyle = bgColor.value;
+  octx.fillRect(0, 0, w, h);
+  
+  canvases.forEach(c=>octx.drawImage(c,0,0));
+  
+  const a=document.createElement("a");
+  a.href=out.toDataURL("image/png");
+  a.download="generative-art.png";
+  a.click();
+};
+</script>
+
+</body>
+</html>
